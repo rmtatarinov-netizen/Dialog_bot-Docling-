@@ -1,0 +1,5 @@
+pinecone
+openai
+python-dotenv
+pyTelegramBotAPI
+urllib3
