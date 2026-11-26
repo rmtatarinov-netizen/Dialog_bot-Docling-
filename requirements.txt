@@ -3,3 +3,7 @@ openai
 python-dotenv
 pyTelegramBotAPI
 urllib3
+requests
+haystack-ai
+pinecone-haystack
+serperdev-haystack

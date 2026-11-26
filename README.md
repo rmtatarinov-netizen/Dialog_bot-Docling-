@@ -1,12 +1,12 @@
 # Telegram-бот помощник с долговременной памятью
 
-Бот на `pyTelegramBotAPI`, который общается с пользователем через OpenAI-совместимый ProxyAPI и хранит информацию о пользователе в Pinecone через `PineconeManager`.
+Бот на `pyTelegramBotAPI`, построенный на Haystack `Agent`. Общение идёт через OpenAI-совместимый ProxyAPI, долговременная память хранится в отдельном vector index Pinecone.
 
 ## Состав проекта
 
-- `bot.py` — телеграм-бот: команды, диалог, получение контекста из памяти, вызов LLM.
-- `pinecone_manager.py` — работа с Pinecone: запись документов и векторов, чтение по тексту и по вектору, дедупликация через `remember()`.
-- `check_pinecone.py` — проверка подключения к Pinecone и поиска через менеджер.
+- `bot.py` — телеграм-бот: команды, диалог, вызов `PersonalAssistant`, отправка текста и картинок.
+- `haystack_agent.py` — Haystack `Agent`, per-user память в Pinecone, история диалога и вызов инструментов.
+- `agent_tools.py` — инструменты агента: факты и картинки собак и кошек с vision-описанием, веб-поиск SerperDev.
 - `requirements.txt` — зависимости.
 - `.env` — локальные настройки и ключи (не добавлять в Git).
 - `.env.example` — шаблон настроек без секретов.
@@ -29,18 +29,18 @@ cp .env.example .env
 | --- | --- | --- |
 | `TELEGRAM_BOT_TOKEN` | Токен бота от @BotFather | обязательно |
 | `PINECONE_API_KEY` | Ключ Pinecone | обязательно |
-| `PINECONE_INDEX_NAME` | Имя индекса | обязательно |
-| `PINECONE_NAMESPACE` | Базовый namespace менеджера | `""` (по умолчанию) |
+| `PINECONE_HAYSTACK_INDEX_NAME` | Векторный индекс для памяти | `haystack-memory` |
 | `PINECONE_CLOUD` | Облако для серверлесс-индекса | `aws` |
 | `PINECONE_REGION` | Регион индекса | `us-east-1` |
 | `PINECONE_DIMENSION` | Размерность векторов | `1536` |
 | `PINECONE_METRIC` | Метрика сходства | `cosine` |
 | `PINECONE_INDEX_READY_TIMEOUT` | Ожидание готовности индекса, сек | `60` |
-| `PROXYAPI_API_KEY` | Ключ ProxyAPI для чата и эмбеддингов | обязательно |
+| `PROXYAPI_API_KEY` | Ключ ProxyAPI для чата, vision и эмбеддингов | обязательно |
 | `PROXYAPI_BASE_URL` | Base URL ProxyAPI | обязательно |
 | `OPENAI_MODEL` | Чатовая модель для ответов | `gpt-4o-mini` |
+| `SERPERDEV_API_KEY` | Ключ SerperDev; пустое значение отключает `web_search` | не обязательно |
 
-Для эмбеддингов используется модель из константы `DEFAULT_EMBEDDING_MODEL` в `pinecone_manager.py` (`text-embedding-3-small`, 1536 измерений). Она отделена от чатовой модели: `OPENAI_MODEL` на эмбеддинги не влияет.
+Для эмбеддингов используется модель `text-embedding-3-small` из константы `EMBEDDING_MODEL` в `haystack_agent.py` (1536 измерений). Она отделена от чатовой модели: `OPENAI_MODEL` на эмбеддинги не влияет.
 
 ## Запуск
 
@@ -50,78 +50,47 @@ python bot.py
 
 Бот запускается в режиме `infinity_polling()`. Команды: `/start`, `/help` — справка.
 
-## Как работает память
+## Тесты
 
-1. Каждое текстовое сообщение попадает в персональный namespace `user_<telegram_id>`, поэтому данные разных пользователей не смешиваются.
-2. Перед ответом бот ищет до 5 ближайших сохранённых фрагментов (`query_by_text`) и передаёт их в системный контекст LLM.
-3. Сообщение сохраняется через `remember(..., on_duplicate="update")`:
-   - `score < SIMILARITY_THRESHOLD` — новая информация, создаётся новая запись (`action="created"`);
-   - `score >= SIMILARITY_THRESHOLD` — дубликат или вариация: по умолчанию запись пропускается (`action="skipped"`), в боте включено обновление существующего слота (`action="updated"`).
-4. Граница сходства задаётся константой `SIMILARITY_THRESHOLD` в начале `pinecone_manager.py` (сейчас `0.72` — перефразы вроде «Хочу на Марс» и «Я полечу на Марс» дают сходство ~`0.75`); её можно изменить в файле или переопределить аргументом `threshold=` в конкретном вызове.
-5. Последние 10 реплик диалога хранятся в оперативной памяти для связности ответов; долговременная память полностью находится в Pinecone.
-
-Каждое сохранение пишется в консоль и `bot.log` в формате `Memory status: action: created|updated|skipped | score: ...`, поэтому срабатывание фильтра дубликатов видно по строке `action: updated` или `action: skipped`.
-
-`remember()` требует индекс с метрикой `cosine`. Если индекс создан с другой метрикой, метод выбросит `ValueError`.
-
-Менеджер автоматически определяет тип индекса. Для обычного индекса он работает через vectors API, для индекса с document schema — через documents API: поиск по тексту выполняется серверной моделью эмбеддинга, а `query_by_vector()` доступен только при наличии поля `dense_vector` в схеме.
-
-## Проверка подключения
+Unit-тесты не обращаются к внешним API:
 
 ```bash
-python check_pinecone.py
+python -m pip install -r requirements-dev.txt
+python -m pytest
 ```
 
-Скрипт подключается к индексу из `.env`, печатает его статус и статистику, проверяет поиск по тексту и по вектору (если схема это поддерживает), затем записывает и удаляет временную запись в namespace `connection_check`. Флаги: `--read-only` (без записи), `--namespace`, `--text`, `--top-k`.
+Интеграционные тесты включаются отдельно и обращаются к Pinecone, ProxyAPI, dogapi, TheCatAPI, MeowFacts и catfact.ninja:
 
-## Примеры использования менеджера
-
-```python
-from pinecone_manager import PineconeManager
-
-memory = PineconeManager()
-
-memory.add_document("Меня зовут Анна", {"source": "telegram"})
-memory.add_vector("vec-1", [0.1, 0.2, 0.3], {"kind": "example"})
-
-memory.upsert_documents(
-    [{"text": "Люблю кофе", "source": "profile"}, "Работаю в Москве"],
-    namespace="user_123",
-)
-
-result = memory.remember(
-    "Мне 31 год",
-    metadata={"source": "telegram"},
-    namespace="user_123",
-    on_duplicate="update",
-)
-print(result["action"])
-
-for match in memory.query_by_text("сколько мне лет?", namespace="user_123"):
-    print(match["id"], match["score"], match["metadata"])
-
-for match in memory.query_by_vector([0.1, 0.2, 0.3], top_k=3):
-    print(match["id"], match["score"])
-
-memory.delete_by_ids(["vec-1"])
+```bash
+RUN_INTEGRATION=1 python -m pytest -m integration
 ```
+
+Они создают временный namespace `user_<random>` и удаляют его после завершения.
+
+## Как работает память
+
+Бот использует отдельный обычный vector index `PINECONE_HAYSTACK_INDEX_NAME` с метрикой `cosine` и размерностью 1536. Индекс создаётся автоматически с помощью `ServerlessSpec(cloud=PINECONE_CLOUD, region=PINECONE_REGION)`; на Starter тарифе можно использовать до 5 индексов.
+
+1. Векторная память хранится в namespace `user_<telegram_id>`, поэтому данные разных пользователей не смешиваются.
+2. Перед ответом агент получает до 5 релевантных сообщений из Pinecone через `PineconeEmbeddingRetriever` и последние 10 реплик из оперативной памяти.
+3. После ответа сохраняются обе реплики: пользователя и ассистента.
+4. Агент использует инструменты:
+   - `get_random_dog_fact` — случайный факт с `https://dogapi.dog/api/v2/facts`;
+   - `get_random_dog_image` — случайная картинка с `https://dogapi.dog/api/v2/breeds/image`, описание породы и истории генерируется моделью OpenAI через vision; ссылка на картинку возвращается в state и бот отправляет её отдельным сообщением;
+   - `get_random_cat_fact` — случайный факт из `https://meowfacts.herokuapp.com/?lang=rus`, при недоступности — с `https://catfact.ninja/fact`;
+   - `get_random_cat_image` — случайная картинка из `https://api.thecatapi.com/v1/images/search`, при недоступности — с `https://cataas.com/cat`; описание породы и истории генерируется моделью OpenAI через vision;
+   - `web_search` — `SerperDevWebSearch`, подключается только при заданном `SERPERDEV_API_KEY`.
 
 ## Логирование
 
-Логи выводятся одновременно в консоль и в `bot.log`. Файл вращается при достижении 5 MB, хранится до 3 предыдущих копий (`bot.log.1`, `bot.log.2`, `bot.log.3`). Уровень по умолчанию — `INFO`; отладочные строки `DEBUG` (поиск, размер контекста, действия `remember()`) включаются заменой `log.setLevel(logging.INFO)` на `log.setLevel(logging.DEBUG)` в `bot.py`.
-
-Пример строки лога:
-
-```text
-2026-11-25 21:30:00 INFO bot: Memory action=created score=0.42 user=42
-```
+Логи выводятся одновременно в консоль и в `bot.log`. Файл вращается при достижении 5 MB, хранится до 3 предыдущих копий (`bot.log.1`, `bot.log.2`, `bot.log.3`). Уровень по умолчанию — `INFO`; отладочные строки `DEBUG` (поиск памяти, сохранение реплик) включаются заменой `log.setLevel(logging.INFO)` на `log.setLevel(logging.DEBUG)` в `bot.py`.
 
 В логи не попадают токены, ключи и текст сообщений — только идентификаторы, метрики и служебные действия. Ошибки обработки сообщений пишутся вместе с трассировкой через `logger.exception()`.
 
 ## Безопасность
 
 - `.env` и `bot.log` не следует коммитить: добавьте их в `.gitignore`.
-- Ключи Pinecone и ProxyAPI читаются только из окружения и нигде не логируются.
+- Ключи Pinecone, ProxyAPI и SerperDev читаются только из окружения и нигде не логируются.
 
 ## Устранение неполадок
 
