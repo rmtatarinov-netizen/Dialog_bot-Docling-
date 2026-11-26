@@ -1,0 +1,11 @@
+haystack-ai
+pinecone
+pinecone-haystack
+python-dotenv
+pyTelegramBotAPI
+requests
+openai
+serperdev-haystack
+docling
+docling-haystack
+docling-core[chunking-openai]

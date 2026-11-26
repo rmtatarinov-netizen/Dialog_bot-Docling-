@@ -12,6 +12,8 @@ from haystack.tools import ComponentTool, Tool, tool
 from haystack.utils import Secret
 from haystack_integrations.components.websearch.serperdev import SerperDevWebSearch
 
+from hay_v2_bot.logging_utils import redact
+
 DOG_FACT_URL = "https://dogapi.dog/api/v2/facts"
 DOG_IMAGE_URL = "https://dogapi.dog/api/v2/breeds/image"
 CAT_FACT_URL = "https://meowfacts.herokuapp.com/"
@@ -65,7 +67,9 @@ def _describe_image(response: Any, prompt: str) -> dict[str, str]:
     )
     reply = _vision_client().run([ChatMessage.from_user(content_parts=[prompt, image])])["replies"][0]
     description = reply.text.strip() if reply.text else "Не удалось описать картинку."
-    return {"url": response.url, "description": description}
+    result = {"url": response.url, "description": description}
+    logger.info("Image described: url=%s description=%s", redact(response.url), redact(description))
+    return result
 
 
 def _fetch_cat_image_url() -> str:
@@ -87,9 +91,9 @@ def _fetch_cat_image_url() -> str:
     response.raise_for_status()
     data = response.json()
     url = data.get("url") if isinstance(data, dict) else None
-    if not isinstance(url, str) or not url:
-        raise RuntimeError("Cat image API вернул пустой ответ")
-    return url
+    if isinstance(url, str) and url:
+        logger.info("Cat image URL selected: %s", redact(url))
+        return url
 
 
 @tool(
@@ -103,7 +107,9 @@ def get_random_dog_fact() -> str:
     if not facts:
         raise RuntimeError("Dog fact API вернул пустой ответ")
     fact = facts[0]["attributes"]["body"]
-    return f"Случайный факт о собаках: {fact}"
+    result = f"Случайный факт о собаках: {fact}"
+    logger.info("Tool get_random_dog_fact: %s", redact(result))
+    return result
 
 
 @tool(
@@ -116,6 +122,7 @@ def get_random_dog_fact() -> str:
     outputs_to_state={"image_url": {"source": "url"}},
 )
 def get_random_dog_image() -> dict[str, str]:
+    logger.info("Tool get_random_dog_image: url=%s", redact(DOG_IMAGE_URL))
     response = requests.get(DOG_IMAGE_URL, timeout=REQUEST_TIMEOUT)
     response.raise_for_status()
     prompt = (
@@ -148,7 +155,9 @@ def get_random_cat_fact() -> str:
         fact = str(response.json().get("fact") or "").strip()
         if not fact:
             raise RuntimeError("Cat fact API вернул пустой ответ")
-    return f"Случайный факт о кошках: {fact}"
+    result = f"Случайный факт о кошках: {fact}"
+    logger.info("Tool get_random_cat_fact: %s", redact(result))
+    return result
 
 
 @tool(
@@ -162,6 +171,7 @@ def get_random_cat_fact() -> str:
 )
 def get_random_cat_image() -> dict[str, str]:
     image_url = _fetch_cat_image_url()
+    logger.info("Tool get_random_cat_image: url=%s", redact(image_url))
     response = requests.get(image_url, timeout=REQUEST_TIMEOUT)
     response.raise_for_status()
     prompt = (

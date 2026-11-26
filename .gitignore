@@ -14,7 +14,7 @@ __pycache__/
 .ruff_cache/
 
 # Logs
-/bot.log*
+bot.log*
 
 # Build artifacts
 build/

@@ -21,6 +21,7 @@ from haystack_integrations.components.retrievers.pinecone import PineconeEmbeddi
 from haystack_integrations.document_stores.pinecone import PineconeDocumentStore
 
 from agent_tools import build_tools
+from hay_v2_bot.logging_utils import redact
 
 logger = logging.getLogger(__name__)
 
@@ -63,8 +64,11 @@ class PersonalAssistant:
         self.cloud = os.getenv("PINECONE_CLOUD", "aws")
         self.region = os.getenv("PINECONE_REGION", "us-east-1")
 
+        logger.info("Checking Pinecone index=%s", self.index_name)
         self._ensure_index()
+        logger.info("Pinecone index ready: index=%s", self.index_name)
 
+        logger.info("Building tools")
         tools: list[Tool] = build_tools()
         self.agent = Agent(
             chat_generator=OpenAIChatGenerator(
@@ -174,7 +178,13 @@ class PersonalAssistant:
         )
         embedded = self.document_embedder.run([document])["documents"][0]
         written = self._store(user_id).write_documents([embedded], policy=DuplicatePolicy.OVERWRITE)
-        logger.debug("Remembered %s message for user=%s: %d vector(s)", role, user_id, written)
+        logger.info(
+            "Remembered %s message for user=%s: %d vector(s) text=%s",
+            role,
+            user_id,
+            written,
+            redact(text),
+        )
 
     def recall(self, user_id: int, query: str) -> str:
         embedding = self.text_embedder.run(query)["embedding"]
@@ -197,8 +207,15 @@ class PersonalAssistant:
             line = f"- [{role}] {fact}"
             if line not in lines:
                 lines.append(line)
-        logger.debug("Recalled %d memories for user=%s", len(lines), user_id)
-        return "\n".join(lines)
+        memory = "\n".join(lines)
+        logger.info(
+            "Recalled %d memories for user=%s query=%s context=%s",
+            len(lines),
+            user_id,
+            redact(query),
+            redact(memory),
+        )
+        return memory
 
     def recent_messages(self, user_id: int) -> list[ChatMessage]:
         messages: list[ChatMessage] = []
@@ -218,6 +235,12 @@ class PersonalAssistant:
         memory_context = self.recall(user_id, text)
         messages = [*self.recent_messages(user_id), ChatMessage.from_user(text)]
 
+        logger.info(
+            "Running agent: user=%s messages=%s memory=%s",
+            user_id,
+            redact([message.text for message in messages]),
+            redact(memory_context),
+        )
         result = self.agent.run(messages=messages, memory=memory_context or "Нет данных.")
         final_message = result["last_message"]
         reply = final_message.text.strip() if final_message.text else ""
@@ -229,5 +252,11 @@ class PersonalAssistant:
         self.remember(user_id, "user", text, metadata)
         self.remember(user_id, "assistant", reply)
         self.histories[user_id].append({"user": text, "assistant": reply})
-        logger.debug("Reply length=%d user=%s photo=%s", len(reply), user_id, bool(photo_url))
+        logger.info(
+            "Reply generated: user=%s length=%d photo=%s reply=%s",
+            user_id,
+            len(reply),
+            bool(photo_url),
+            redact(reply),
+        )
         return reply, photo_url

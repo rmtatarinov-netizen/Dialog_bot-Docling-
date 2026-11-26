@@ -17,10 +17,10 @@ def bot_module(monkeypatch):
     telebot_instance.message_handler.return_value = lambda func: func
     monkeypatch.setattr("haystack_agent.PersonalAssistant", lambda: fake_assistant)
     monkeypatch.setattr("telebot.TeleBot", lambda token: telebot_instance)
-    sys.modules.pop("bot", None)
-    module = importlib.import_module("bot")
+    sys.modules.pop("bot_v1", None)
+    module = importlib.import_module("bot_v1")
     yield module, fake_assistant, telebot_instance
-    sys.modules.pop("bot", None)
+    sys.modules.pop("bot_v1", None)
 
 
 def test_bot_uses_only_haystack_assistant(bot_module):
@@ -85,3 +85,15 @@ def test_handle_message_reports_assistant_error(bot_module, telegram_message):
         77, "Что-то пошло не так. Попробуйте ещё раз."
     )
     telebot_instance.send_photo.assert_not_called()
+
+
+def test_bot_launcher_runs_v2_main(monkeypatch):
+    import importlib
+
+    calls = []
+    monkeypatch.setattr("hay_v2_bot.main.main", lambda: calls.append("called"))
+    module = importlib.import_module("bot")
+
+    module.v2_main.main()
+
+    assert calls == ["called"]
